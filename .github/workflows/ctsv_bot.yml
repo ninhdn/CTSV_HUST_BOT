@@ -1,0 +1,113 @@
+name: CTSV HUST Bot
+
+on:
+  schedule:
+    # Quét mỗi 5 phút (miễn phí không giới hạn phút trên Public repository).
+    # Nếu dùng Private repository (giới hạn 2.000 phút miễn phí/tháng), đổi thành '*/30 * * * *'.
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Chế độ chạy thủ công'
+        required: true
+        default: 'scan'
+        type: choice
+        options:
+          - scan
+          - init
+          - test-webhook
+          - send-latest
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ctsv-bot-scan
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Restore state.db from bot-state branch
+        id: restore_state
+        run: |
+          if git fetch --depth 1 origin bot-state 2>/dev/null; then
+            git show origin/bot-state:state.db > state.db
+            OLD_HASH=$(sha256sum state.db | awk '{print $1}')
+            echo "Restored state.db (sha256=${OLD_HASH})"
+          else
+            OLD_HASH=""
+            echo "No existing bot-state branch yet; will initialize on first run."
+          fi
+          echo "old_hash=${OLD_HASH}" >> "$GITHUB_OUTPUT"
+
+      - name: Run CTSV HUST Bot
+        env:
+          CTSV_SINGLE_FILE_DB: '1'
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_ACTIVITY_WEBHOOK_URL: ${{ secrets.DISCORD_ACTIVITY_WEBHOOK_URL }}
+          DISCORD_SCHOLARSHIP_WEBHOOK_URL: ${{ secrets.DISCORD_SCHOLARSHIP_WEBHOOK_URL }}
+          DISCORD_RECRUITMENT_WEBHOOK_URL: ${{ secrets.DISCORD_RECRUITMENT_WEBHOOK_URL }}
+          DISCORD_MENTION: ${{ secrets.DISCORD_MENTION }}
+          CTSV_AUTH_ENABLED: ${{ secrets.CTSV_AUTH_ENABLED }}
+          CTSV_USER_NAME: ${{ secrets.CTSV_USER_NAME }}
+          CTSV_TOKEN_CODE: ${{ secrets.CTSV_TOKEN_CODE }}
+          CTSV_SSO_BEARER_TOKEN: ${{ secrets.CTSV_SSO_BEARER_TOKEN }}
+          CTSV_SEMESTER: ${{ secrets.CTSV_SEMESTER }}
+        run: |
+          ACTION="${{ github.event.inputs.action || 'scan' }}"
+          case "$ACTION" in
+            test-webhook)
+              python bot.py --config config.example.json --test-webhook
+              ;;
+            send-latest)
+              python bot.py --config config.example.json --send-latest 1
+              ;;
+            init)
+              python bot.py --config config.example.json --init
+              ;;
+            *)
+              python bot.py --config config.example.json --once
+              ;;
+          esac
+
+      - name: Save updated state.db to bot-state branch
+        if: always()
+        run: |
+          if [ ! -f state.db ]; then
+            echo "No state.db present; skipping save."
+            exit 0
+          fi
+          NEW_HASH=$(sha256sum state.db | awk '{print $1}')
+          if [ "$NEW_HASH" = "${{ steps.restore_state.outputs.old_hash }}" ]; then
+            echo "state.db unchanged; skipping push."
+            exit 0
+          fi
+
+          TMP_DIR=$(mktemp -d)
+          cp state.db "$TMP_DIR/state.db"
+          cd "$TMP_DIR"
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q --orphan bot-state
+          git add state.db
+          git commit -q -m "chore: update state.db [skip ci]"
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git push -q --force origin bot-state
+          echo "Saved updated state.db (sha256=${NEW_HASH}) to bot-state branch."

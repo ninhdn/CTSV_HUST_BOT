@@ -1,0 +1,10 @@
+config.json
+state.db
+state.db-journal
+state.db-wal
+state.db-shm
+ctsv_bot.log
+ctsv_bot.log.*
+__pycache__/
+*.pyc
+.venv/

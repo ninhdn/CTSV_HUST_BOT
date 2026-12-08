@@ -1,0 +1,40 @@
+{
+  "discord": {
+    "webhook_url": "https://discord.com/api/webhooks/YOUR_WEBHOOK_ID/YOUR_WEBHOOK_TOKEN",
+    "activity_webhook_url": "",
+    "scholarship_webhook_url": "",
+    "recruitment_webhook_url": "",
+    "mention": "",
+    "username": "CTSV HUST Bot",
+    "avatar_url": "https://hust.edu.vn/uploads/sys/logobk-mb.png",
+    "send_thumbnail": true,
+    "request_delay_seconds": 1.2
+  },
+  "ctsv_auth": {
+    "enabled": false,
+    "user_name": "",
+    "token_code": "",
+    "sso_bearer_token": "",
+    "enable_aid_scanner": true,
+    "aid_lookahead_gap": 15,
+    "aid_retry_window": 30,
+    "aid_request_delay_seconds": 0.25,
+    "user_activity_max_pages": 5,
+    "semester": ""
+  },
+  "feeds": {
+    "activities": true,
+    "scholarships": true,
+    "recruitments": true,
+    "notify_activity_updates": true
+  },
+  "polling": {
+    "interval_seconds": 60,
+    "http_timeout_seconds": 25,
+    "page_size": 1000,
+    "max_retries": 3,
+    "prevent_sleep": true
+  },
+  "state_db_path": "state.db",
+  "log_file_path": "ctsv_bot.log"
+}
