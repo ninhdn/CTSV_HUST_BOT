@@ -881,7 +881,88 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="N",
         help="Gửi N mục mới nhất của từng loại lên Discord để xem trước định dạng.",
     )
+    parser.add_argument(
+        "--run-minutes",
+        type=float,
+        default=0.0,
+        metavar="M",
+        help="Quét liên tục trong M phút rồi thoát gọn (dùng cho GitHub Actions 14 phút/lượt).",
+    )
+    parser.add_argument(
+        "--interval-seconds",
+        type=int,
+        default=0,
+        metavar="S",
+        help="Ghi đè chu kỳ quét giữa các vòng (giây), tối thiểu 10 giây.",
+    )
     return parser.parse_args(argv)
+
+
+def run_polling_loop(
+    bot: CTSVBot,
+    interval_seconds: int,
+    max_duration_seconds: float | None = None,
+    sleep_fn=time.sleep,
+    clock_fn=time.monotonic,
+) -> dict[str, int]:
+    """Run polling cycles continuously or for a fixed time window."""
+    interval = max(10, int(interval_seconds))
+    deadline = (
+        clock_fn() + max_duration_seconds
+        if max_duration_seconds is not None and max_duration_seconds > 0
+        else None
+    )
+    totals: dict[str, int] = {
+        "cycles": 0,
+        "successful_cycles": 0,
+        "errors": 0,
+        "new_activities": 0,
+        "updated_activities": 0,
+        "new_scholarships": 0,
+        "new_recruitments": 0,
+        "new_ticket_events": 0,
+        "updated_ticket_events": 0,
+    }
+
+    while True:
+        totals["cycles"] += 1
+        summary = bot.run_cycle(dry_run=False, seed_only=False)
+        for key in (
+            "errors",
+            "new_activities",
+            "updated_activities",
+            "new_scholarships",
+            "new_recruitments",
+            "new_ticket_events",
+            "updated_ticket_events",
+        ):
+            totals[key] += int(summary.get(key, 0))
+
+        if int(summary.get("errors", 0)) == 0:
+            totals["successful_cycles"] += 1
+
+        if any(summary.values()):
+            logger.info("Kết quả vòng quét #%d: %s", totals["cycles"], summary)
+        else:
+            logger.info("Vòng #%d: không có hoạt động mới.", totals["cycles"])
+
+        if deadline is not None:
+            remaining = deadline - clock_fn()
+            if remaining < 10:
+                logger.info(
+                    "Kết thúc phiên quét (%d vòng, thành công %d/%d): %s",
+                    totals["cycles"],
+                    totals["successful_cycles"],
+                    totals["cycles"],
+                    totals,
+                )
+                return totals
+            wait_sec = min(float(interval), remaining)
+            logger.info("Quét lại sau %.0fs (còn %.0fs trong phiên)...", wait_sec, remaining)
+            sleep_fn(wait_sec)
+        else:
+            logger.info("Quét lại sau %ds...", interval)
+            sleep_fn(interval)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -943,21 +1024,30 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if summary["errors"] == 0 else 1
 
         polling = config.get("polling") or {}
-        interval = max(10, int(polling.get("interval_seconds", 60)))
+        cfg_interval = int(polling.get("interval_seconds", 60))
+        interval = max(10, args.interval_seconds if args.interval_seconds > 0 else cfg_interval)
         prevent_sleep = bool(polling.get("prevent_sleep", True))
+
+        if args.run_minutes > 0:
+            logger.info(
+                "Bắt đầu phiên quét %.1f phút (chu kỳ: %ds)...",
+                args.run_minutes,
+                interval,
+            )
+            totals = run_polling_loop(
+                bot,
+                interval_seconds=interval,
+                max_duration_seconds=args.run_minutes * 60.0,
+            )
+            return 0 if totals["successful_cycles"] > 0 else 1
 
         if prevent_sleep:
             _set_windows_prevent_sleep(True)
 
         logger.info("Bắt đầu chạy CTSV HUST Bot (chu kỳ quét: %ds). Nhấn Ctrl+C để dừng.", interval)
         try:
-            while True:
-                summary = bot.run_cycle(dry_run=False, seed_only=False)
-                if any(summary.values()):
-                    logger.info("Kết quả vòng quét: %s", summary)
-                else:
-                    logger.info("Không có hoạt động mới. Quét lại sau %ds...", interval)
-                time.sleep(interval)
+            run_polling_loop(bot, interval_seconds=interval, max_duration_seconds=None)
+            return 0
         except KeyboardInterrupt:
             logger.info("Đã dừng bot theo yêu cầu người dùng (Ctrl+C).")
             return 0

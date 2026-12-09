@@ -13,7 +13,7 @@ BOT_DIR = Path(__file__).resolve().parents[1]
 if str(BOT_DIR) not in sys.path:
     sys.path.insert(0, str(BOT_DIR))
 
-from bot import CTSVBot, apply_env_overrides
+from bot import CTSVBot, apply_env_overrides, run_polling_loop
 from ctsv_client import CTSVClient, RESP_CODE_AUTH_EXPIRED, RESP_CODE_BKNEXUS_UNAUTHORIZED
 from discord_notifier import (
     DiscordNotifier,
@@ -573,6 +573,55 @@ class TestTicketEvents(unittest.TestCase):
         self.assertEqual(notifier.send_embed.call_count, 3)
         bot.run_cycle()
         self.assertEqual(notifier.send_embed.call_count, 3)
+
+
+class TestPollingLoop(unittest.TestCase):
+    def test_timed_polling_window_runs_multiple_cycles_and_survives_transient_error(self) -> None:
+        now = [0.0]
+
+        def fake_clock() -> float:
+            return now[0]
+
+        def fake_sleep(sec: float) -> None:
+            now[0] += sec
+
+        fake_bot = MagicMock()
+        fake_bot.run_cycle.side_effect = [
+            {"new_activities": 1, "errors": 0},
+            {"new_activities": 0, "errors": 1},  # transient blip
+            {"new_ticket_events": 1, "errors": 0},
+        ]
+
+        # 150s window, 60s interval -> runs at t=0, t=60, t=120, then remaining=30s -> wait?
+        # Let each cycle consume 5s via side_effect wrapper so remaining drops below 10 after cycle 3
+        call_idx = [0]
+        results = [
+            {"new_activities": 1, "errors": 0},
+            {"new_activities": 0, "errors": 1},
+            {"new_ticket_events": 1, "errors": 0},
+        ]
+
+        def cycle_side_effect(dry_run: bool = False, seed_only: bool = False):
+            now[0] += 10.0
+            res = results[call_idx[0]]
+            call_idx[0] += 1
+            return res
+
+        fake_bot.run_cycle.side_effect = cycle_side_effect
+
+        totals = run_polling_loop(
+            fake_bot,
+            interval_seconds=60,
+            max_duration_seconds=155.0,
+            sleep_fn=fake_sleep,
+            clock_fn=fake_clock,
+        )
+        # t=0->10 (sleep 60->70), t=70->80 (sleep 60->140), t=140->150 (remaining=5 < 10 -> exit!)
+        self.assertEqual(totals["cycles"], 3)
+        self.assertEqual(totals["successful_cycles"], 2)
+        self.assertEqual(totals["errors"], 1)
+        self.assertEqual(totals["new_activities"], 1)
+        self.assertEqual(totals["new_ticket_events"], 1)
 
 
 if __name__ == "__main__":

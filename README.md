@@ -106,8 +106,8 @@ Chạy từ thư mục `d:\Project 005`:
 Thư mục `ctsv_bot` đã tích hợp sẵn workflow `.github/workflows/ctsv_bot.yml` để chạy tự động trên server của GitHub mà không cần bật máy tính:
 
 1. **Tạo repository mới trên GitHub** (VD đặt tên `ctsv-hust-bot`):
-   - **Khuyến nghị chọn Public**: GitHub Actions miễn phí **không giới hạn phút**, chạy được mỗi **5 phút/lần** 24/7. Mọi Webhook URL và Token đều lưu trong **GitHub Secrets** (mã hóa, không bao giờ lộ ra ngoài).
-   - **Nếu chọn Private**: GitHub giới hạn 2.000 phút miễn phí/tháng — hãy sửa dòng `cron: '*/5 * * * *'` trong `.github/workflows/ctsv_bot.yml` thành `cron: '*/30 * * * *'` (30 phút/lần) để dùng miễn phí trọn tháng.
+   - **Khuyến nghị chọn Public**: GitHub Actions miễn phí **không giới hạn phút**. Mỗi lượt chạy tự động theo lịch (`3,18,33,48 * * * *`) sẽ chạy liên tục **14 phút** (quét CTSV **mỗi 60 giây**), giúp ping gần như tức thì 24/7. Mọi Webhook URL và Token đều lưu trong **GitHub Secrets** (mã hóa, không bao giờ lộ ra ngoài).
+   - **Nếu chọn Private**: GitHub giới hạn 2.000 phút miễn phí/tháng — hãy đổi lịch sang `3,33 * * * *` và đổi `--run-minutes 14` thành `--once` trong `.github/workflows/ctsv_bot.yml`.
 2. **Đẩy riêng thư mục `ctsv_bot` lên GitHub** *(file `config.json` chứa webhook thật đã bị `.gitignore` chặn nên không bị đẩy lên)*:
    ```powershell
    cd "D:\Project 005\ctsv_bot"

@@ -15,6 +15,7 @@ on:
         type: choice
         options:
           - scan
+          - watch
           - init
           - test-webhook
           - send-latest
@@ -29,7 +30,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -73,21 +74,28 @@ jobs:
           CTSV_BKNEXUS_TOKEN: ${{ secrets.CTSV_BKNEXUS_TOKEN }}
           CTSV_SEMESTER: ${{ secrets.CTSV_SEMESTER }}
         run: |
-          ACTION="${{ github.event.inputs.action || 'scan' }}"
-          case "$ACTION" in
-            test-webhook)
-              python bot.py --config config.example.json --test-webhook
-              ;;
-            send-latest)
-              python bot.py --config config.example.json --send-latest 1
-              ;;
-            init)
-              python bot.py --config config.example.json --init
-              ;;
-            *)
-              python bot.py --config config.example.json --once
-              ;;
-          esac
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            python bot.py --config config.example.json --run-minutes 14 --interval-seconds 60
+          else
+            ACTION="${{ github.event.inputs.action || 'scan' }}"
+            case "$ACTION" in
+              test-webhook)
+                python bot.py --config config.example.json --test-webhook
+                ;;
+              send-latest)
+                python bot.py --config config.example.json --send-latest 1
+                ;;
+              init)
+                python bot.py --config config.example.json --init
+                ;;
+              watch)
+                python bot.py --config config.example.json --run-minutes 14 --interval-seconds 60
+                ;;
+              *)
+                python bot.py --config config.example.json --once
+                ;;
+            esac
+          fi
 
       - name: Save updated state.db to bot-state branch
         if: always()
