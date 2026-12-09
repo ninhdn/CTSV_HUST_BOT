@@ -14,22 +14,31 @@ import sys
 import time
 from typing import Any
 
-from ctsv_client import CTSVAPIError, CTSVClient, RESP_CODE_AUTH_EXPIRED
+from ctsv_client import (
+    CTSVAPIError,
+    CTSVClient,
+    RESP_CODE_AUTH_EXPIRED,
+    RESP_CODE_BKNEXUS_UNAUTHORIZED,
+)
 from discord_notifier import (
     DiscordNotifier,
     build_activity_embed,
     build_auth_expired_embed,
+    build_bknexus_auth_expired_embed,
     build_recruitment_embed,
     build_scholarship_embed,
     build_test_embed,
+    build_ticket_event_embed,
 )
 from parsers import (
     activity_fingerprint,
     diff_activity,
+    diff_ticket_event,
     format_criteria_list,
     format_datetime_vi,
     recruitment_fingerprint,
     scholarship_fingerprint,
+    ticket_event_fingerprint,
 )
 from storage import StateStore
 
@@ -94,6 +103,7 @@ def apply_env_overrides(config: dict[str, Any]) -> dict[str, Any]:
         "DISCORD_ACTIVITY_WEBHOOK_URL": "activity_webhook_url",
         "DISCORD_SCHOLARSHIP_WEBHOOK_URL": "scholarship_webhook_url",
         "DISCORD_RECRUITMENT_WEBHOOK_URL": "recruitment_webhook_url",
+        "DISCORD_TICKET_EVENT_WEBHOOK_URL": "ticket_event_webhook_url",
         "DISCORD_MENTION": "mention",
     }
     for env_key, cfg_key in discord_env_map.items():
@@ -113,6 +123,7 @@ def apply_env_overrides(config: dict[str, Any]) -> dict[str, Any]:
         "CTSV_USER_NAME": "user_name",
         "CTSV_TOKEN_CODE": "token_code",
         "CTSV_SSO_BEARER_TOKEN": "sso_bearer_token",
+        "CTSV_BKNEXUS_TOKEN": "token_bknexus",
         "CTSV_SEMESTER": "semester",
     }
     for env_key, cfg_key in auth_env_map.items():
@@ -176,6 +187,7 @@ class CTSVBot:
             user_name=str(auth.get("user_name") or ""),
             token_code=str(auth.get("token_code") or ""),
             sso_bearer_token=str(auth.get("sso_bearer_token") or ""),
+            token_bknexus=str(auth.get("token_bknexus") or ""),
         )
         self.notifier = notifier or DiscordNotifier(
             discord_cfg,
@@ -200,6 +212,7 @@ class CTSVBot:
                 user_name=str(auth.get("user_name") or ""),
                 token_code=str(auth.get("token_code") or ""),
                 sso_bearer_token=str(auth.get("sso_bearer_token") or ""),
+                token_bknexus=str(auth.get("token_bknexus") or ""),
             )
             self.notifier.update_config(new_cfg.get("discord") or {})
             logger.info("Đã tự động nạp lại cấu hình mới từ %s.", self.config_path.name)
@@ -387,6 +400,8 @@ class CTSVBot:
             "updated_activities": 0,
             "new_scholarships": 0,
             "new_recruitments": 0,
+            "new_ticket_events": 0,
+            "updated_ticket_events": 0,
             "errors": 0,
         }
 
@@ -556,15 +571,139 @@ class CTSVBot:
                 summary["errors"] += 1
                 logger.exception("Lỗi khi quét Tuyển dụng: %s", exc)
 
+        # 4. Ticket Events (/dat-ve via bknexus/Event/GetEvents)
+        if feeds.get("ticket_events", True):
+            if not self.client.has_bknexus_auth:
+                logger.debug(
+                    "Bỏ qua /dat-ve (chưa cấu hình token_bknexus + user_name hoặc sso_bearer_token)."
+                )
+            else:
+                try:
+                    code, resp_text, ticket_events = self.client.fetch_ticket_events()
+                    if code == RESP_CODE_BKNEXUS_UNAUTHORIZED:
+                        logger.warning(
+                            "Phiên đăng nhập /dat-ve không hợp lệ (RespCode=%d: %s).",
+                            code,
+                            resp_text,
+                        )
+                        if not dry_run:
+                            t_hash = _token_hash(
+                                f"{self.client.token_bknexus}:{self.client.sso_bearer_token}"
+                            )
+                            notified = self.store.get_meta("bknexus_auth_expired_notified_token")
+                            if notified != t_hash:
+                                warn_embed = build_bknexus_auth_expired_embed(
+                                    self.client.user_name,
+                                    resp_text,
+                                )
+                                if self.notifier.send_embed(warn_embed, category="ticket_event"):
+                                    self.store.set_meta("bknexus_auth_expired_notified_token", t_hash)
+                    elif code != 0:
+                        summary["errors"] += 1
+                        logger.warning("Lỗi API /dat-ve: RespCode=%d (%s)", code, resp_text)
+                    else:
+                        ticket_seed = (
+                            is_initial_seed
+                            or self.store.get_meta("ticket_events_initialized") != "1"
+                        )
+                        notify_ticket_updates = bool(feeds.get("notify_ticket_event_updates", True))
+                        valid_events = [ev for ev in ticket_events if ev.get("Id") is not None]
+                        for ev in sorted(valid_events, key=lambda x: int(x["Id"])):
+                            eid = int(ev["Id"])
+                            fp = ticket_event_fingerprint(ev)
+                            existing = self.store.get_item("ticket_event", eid)
+
+                            if ticket_seed:
+                                if not dry_run:
+                                    self.store.upsert_item(
+                                        "ticket_event",
+                                        eid,
+                                        str(ev.get("Title") or ""),
+                                        fp,
+                                        ev,
+                                    )
+                                continue
+
+                            if existing is None:
+                                embed = build_ticket_event_embed(ev, is_update=False)
+                                if dry_run:
+                                    logger.info(
+                                        "[DRY-RUN] Sẽ ping SỰ KIỆN ĐẶT VÉ MỚI #%d: %s",
+                                        eid,
+                                        ev.get("Title"),
+                                    )
+                                    summary["new_ticket_events"] += 1
+                                else:
+                                    if self.notifier.send_embed(embed, category="ticket_event"):
+                                        self.store.upsert_item(
+                                            "ticket_event",
+                                            eid,
+                                            str(ev.get("Title") or ""),
+                                            fp,
+                                            ev,
+                                        )
+                                        summary["new_ticket_events"] += 1
+                                        logger.info(
+                                            "Đã ping sự kiện đặt vé mới #%d: %s",
+                                            eid,
+                                            ev.get("Title"),
+                                        )
+                                    else:
+                                        summary["errors"] += 1
+                            elif notify_ticket_updates and existing["fingerprint"] != fp:
+                                diffs = diff_ticket_event(existing["data"], ev)
+                                if diffs:
+                                    embed = build_ticket_event_embed(ev, is_update=True, diffs=diffs)
+                                    if dry_run:
+                                        logger.info(
+                                            "[DRY-RUN] Sẽ ping CẬP NHẬT SỰ KIỆN ĐẶT VÉ #%d (%d thay đổi): %s",
+                                            eid,
+                                            len(diffs),
+                                            ev.get("Title"),
+                                        )
+                                        summary["updated_ticket_events"] += 1
+                                    else:
+                                        if self.notifier.send_embed(embed, category="ticket_event"):
+                                            self.store.upsert_item(
+                                                "ticket_event",
+                                                eid,
+                                                str(ev.get("Title") or ""),
+                                                fp,
+                                                ev,
+                                            )
+                                            summary["updated_ticket_events"] += 1
+                                            logger.info("Đã ping cập nhật sự kiện đặt vé #%d.", eid)
+                                        else:
+                                            summary["errors"] += 1
+                                elif not dry_run:
+                                    self.store.upsert_item(
+                                        "ticket_event",
+                                        eid,
+                                        str(ev.get("Title") or ""),
+                                        fp,
+                                        ev,
+                                    )
+
+                        if ticket_seed and not dry_run:
+                            self.store.set_meta("ticket_events_initialized", "1")
+                            logger.info(
+                                "Khởi tạo mốc /dat-ve: đã lưu %d sự kiện đặt vé hiện có.",
+                                len(valid_events),
+                            )
+                except Exception as exc:
+                    summary["errors"] += 1
+                    logger.exception("Lỗi khi quét sự kiện đặt vé (/dat-ve): %s", exc)
+
         if is_initial_seed and not dry_run and summary["errors"] == 0:
             self.store.mark_initialized()
             st = self.store.stats()
             logger.info(
-                "Khởi tạo xong! Đã lưu %d hoạt động (max AId=%d), %d học bổng, %d tuyển dụng.",
+                "Khởi tạo xong! Đã lưu %d hoạt động (max AId=%d), %d học bổng, %d tuyển dụng, %d sự kiện đặt vé.",
                 st["activities"],
                 st["max_seen_aid"],
                 st["scholarships"],
                 st["recruitments"],
+                st["ticket_events"],
             )
 
         return summary
@@ -612,6 +751,22 @@ class CTSVBot:
                 ):
                     sent += 1
 
+        if feeds.get("ticket_events", True) and self.client.has_bknexus_auth:
+            code, _, events = self.client.fetch_ticket_events()
+            if code == 0:
+                latest_ev = sorted(
+                    [ev for ev in events if ev.get("Id") is not None],
+                    key=lambda x: int(x["Id"]),
+                    reverse=True,
+                )[:count]
+                for ev in latest_ev:
+                    if self.notifier.send_embed(
+                        build_ticket_event_embed(ev),
+                        category="ticket_event",
+                        include_mention=False,
+                    ):
+                        sent += 1
+
         return sent
 
     def run_check(self) -> int:
@@ -653,11 +808,30 @@ class CTSVBot:
         else:
             print("- Chế độ đăng nhập nội bộ (ctsv_auth): Đang tắt (chỉ quét Công khai)")
 
+        if self.client.has_bknexus_auth:
+            code_ev, text_ev, evs = self.client.fetch_ticket_events()
+            if code_ev == 0:
+                print(f"- Sự kiện đặt vé (/dat-ve): {len(evs)} mục (đăng nhập HỢP LỆ)")
+                if evs:
+                    newest = max(evs, key=lambda x: int(x.get("Id") or 0))
+                    print(
+                        f"  Mới nhất: #{newest.get('Id')} | {newest.get('Title')} "
+                        f"| Trạng thái: {newest.get('StateText') or newest.get('State')}"
+                    )
+            else:
+                print(f"- Sự kiện đặt vé (/dat-ve): LỖI đăng nhập (RespCode={code_ev}: {text_ev})")
+        else:
+            print(
+                "- Sự kiện đặt vé (/dat-ve): Chưa cấu hình token_bknexus + user_name "
+                "(hoặc sso_bearer_token) — trang /dat-ve bắt buộc đăng nhập Office 365"
+            )
+
         st = self.store.stats()
         print(
             f"- Cơ sở dữ liệu ({self.store.db_path}): initialized={st['initialized']}, "
             f"activities={st['activities']}, scholarships={st['scholarships']}, "
-            f"recruitments={st['recruitments']}, max_seen_aid={st['max_seen_aid']}"
+            f"recruitments={st['recruitments']}, ticket_events={st['ticket_events']}, "
+            f"max_seen_aid={st['max_seen_aid']}"
         )
         return 0
 

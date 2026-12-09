@@ -10,6 +10,7 @@ from typing import Any
 import requests
 
 from parsers import (
+    CTSV_TICKET_EVENTS_URL,
     build_activity_image_url,
     build_activity_url,
     build_recruitment_url,
@@ -26,6 +27,8 @@ COLOR_ACTIVITY_INTERNAL = 0x9B59B6
 COLOR_ACTIVITY_UPDATE = 0xF39C12
 COLOR_SCHOLARSHIP = 0xF1C40F
 COLOR_RECRUITMENT = 0x3498DB
+COLOR_TICKET_EVENT = 0xE91E63
+COLOR_TICKET_EVENT_UPDATE = 0xF39C12
 COLOR_WARNING = 0xE74C3C
 COLOR_INFO = 0x1ABC9C
 
@@ -414,6 +417,106 @@ def build_recruitment_embed(rec: dict[str, Any]) -> dict[str, Any]:
     return enforce_embed_budget(embed)
 
 
+def build_ticket_event_embed(
+    ev: dict[str, Any],
+    is_update: bool = False,
+    diffs: list[tuple[str, str, str]] | None = None,
+) -> dict[str, Any]:
+    """Build a detailed Discord embed for a /dat-ve ticketed event."""
+    eid = ev.get("Id")
+    title = str(ev.get("Title") or f"Sự kiện đặt vé #{eid}").strip()
+
+    if is_update:
+        author_text = "🎟️ MỞ ĐẶT VÉ / CẬP NHẬT SỰ KIỆN — CTSV HUST"
+        color = COLOR_TICKET_EVENT_UPDATE
+    else:
+        author_text = "🎟️ SỰ KIỆN ĐẶT VÉ MỚI — CTSV HUST"
+        color = COLOR_TICKET_EVENT
+
+    content_text, links = html_to_text_and_links(ev.get("Content"))
+    description = truncate(content_text, 1900, suffix="\n... (xem đầy đủ tại trang Đặt vé)")
+
+    fields: list[dict[str, Any]] = []
+
+    def _add(name: str, val: Any, inline: bool = True) -> None:
+        s = str(val or "").strip()
+        if s:
+            fields.append({"name": name, "value": truncate(s, MAX_FIELD_VALUE), "inline": inline})
+
+    if is_update and diffs:
+        diff_lines = [f"• **{lbl}**: `{old}` → `{new}`" for lbl, old, new in diffs]
+        fields.extend(_chunk_lines_into_fields("📝 Thay đổi phát hiện", diff_lines, max_chunks=2))
+
+    st_text = str(ev.get("StateText") or "").strip()
+    st_code = str(ev.get("State") or "").strip()
+    state_display = f"{st_text} ({st_code})" if (st_text and st_code and st_text != st_code) else (st_text or st_code)
+    _add("📌 Trạng thái", state_display, inline=True)
+    _add("🗂️ Nhóm sự kiện", ev.get("GroupName"), inline=True)
+
+    start_fmt = format_datetime_vi(ev.get("StartTime"))
+    end_fmt = format_datetime_vi(ev.get("EndTime"))
+    time_str = f"{start_fmt} → {end_fmt}" if (start_fmt and end_fmt) else (start_fmt or end_fmt)
+    _add("📅 Thời gian diễn ra", time_str, inline=True)
+    _add("⏰ Hạn đặt vé", format_datetime_vi(ev.get("CloseTime")), inline=True)
+    _add("📍 Địa điểm", ev.get("Location"), inline=True)
+
+    capacity = ev.get("Capacity")
+    registered = ev.get("Registered")
+    remaining = ev.get("Remaining")
+    if capacity is not None:
+        try:
+            cap_int = int(capacity)
+            reg_int = int(registered or 0)
+            if cap_int > 0:
+                rem_int = int(remaining) if remaining is not None else max(0, cap_int - reg_int)
+                rem_str = f"còn {rem_int} chỗ" if rem_int > 0 else "hết chỗ"
+                seat_str = f"{reg_int}/{cap_int} ({rem_str})"
+            else:
+                seat_str = f"{reg_int} lượt (không giới hạn chỗ)"
+            _add("💺 Số chỗ", seat_str, inline=True)
+        except (TypeError, ValueError):
+            pass
+
+    if ev.get("AllowCancel") is not None:
+        _add("↩️ Hủy vé", "Cho phép hủy vé" if ev.get("AllowCancel") else "Không cho hủy", inline=True)
+
+    if links:
+        fields.extend(
+            _chunk_lines_into_fields("🔗 Liên kết trong mô tả", [f"• {l}" for l in links[:10]], max_chunks=2)
+        )
+
+    embed: dict[str, Any] = {
+        "author": {"name": author_text},
+        "title": truncate(f"[Đặt vé #{eid}] {title}", MAX_TITLE),
+        "url": CTSV_TICKET_EVENTS_URL,
+        "description": description or "(Xem chi tiết và đặt vé tại https://ctsv.hust.edu.vn/dat-ve)",
+        "color": color,
+        "fields": fields,
+        "footer": {"text": f"CTSV HUST • Đặt vé #{eid}"},
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    return enforce_embed_budget(embed)
+
+
+def build_bknexus_auth_expired_embed(user_name: str, resp_text: str) -> dict[str, Any]:
+    embed: dict[str, Any] = {
+        "author": {"name": "⚠️ CẢNH BÁO PHIÊN ĐẶT VÉ (/dat-ve) CTSV HUST"},
+        "title": "TokenBKNexus đã hết hạn — Cần cập nhật lại để quét /dat-ve",
+        "url": CTSV_TICKET_EVENTS_URL,
+        "description": (
+            f"Trang **Đặt vé sự kiện** (`/dat-ve`) cho tài khoản `{user_name or '(chưa rõ)'}` "
+            f"nhận phản hồi hết hạn phiên (`RespCode=401`: {resp_text or 'Phiên đăng nhập không hợp lệ'}).\n\n"
+            "**Bot vẫn đang tiếp tục quét đầy đủ các mục Công khai** (Hoạt động công khai, Học bổng, Tuyển dụng). "
+            "Để tiếp tục nhận thông báo sự kiện mới trên `/dat-ve`, hãy cập nhật `CTSV_BKNEXUS_TOKEN` "
+            "(cookie `TokenBKNexus`) hoặc `CTSV_SSO_BEARER_TOKEN` (`adal.idtoken`) trong GitHub Secrets / `config.json`."
+        ),
+        "color": COLOR_WARNING,
+        "footer": {"text": "CTSV HUST Bot • Cảnh báo tự động (chỉ gửi 1 lần cho mỗi token)"},
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    return enforce_embed_budget(embed)
+
+
 def build_auth_expired_embed(user_name: str, resp_text: str) -> dict[str, Any]:
     embed: dict[str, Any] = {
         "author": {"name": "⚠️ CẢNH BÁO PHIÊN ĐĂNG NHẬP CTSV HUST"},
@@ -445,6 +548,7 @@ def build_test_embed(stats: dict[str, Any]) -> dict[str, Any]:
             {"name": "📌 Hoạt động đã lưu", "value": str(stats.get("activities", 0)), "inline": True},
             {"name": "🎓 Học bổng đã lưu", "value": str(stats.get("scholarships", 0)), "inline": True},
             {"name": "💼 Tuyển dụng đã lưu", "value": str(stats.get("recruitments", 0)), "inline": True},
+            {"name": "🎟️ Đặt vé đã lưu", "value": str(stats.get("ticket_events", 0)), "inline": True},
             {"name": "🔢 AId lớn nhất", "value": str(stats.get("max_seen_aid", 0)), "inline": True},
         ],
         "footer": {"text": "CTSV HUST Bot"},
@@ -474,6 +578,7 @@ class DiscordNotifier:
         self.activity_webhook_url = str(discord_config.get("activity_webhook_url") or "").strip()
         self.scholarship_webhook_url = str(discord_config.get("scholarship_webhook_url") or "").strip()
         self.recruitment_webhook_url = str(discord_config.get("recruitment_webhook_url") or "").strip()
+        self.ticket_event_webhook_url = str(discord_config.get("ticket_event_webhook_url") or "").strip()
         self.mention = str(discord_config.get("mention") or "").strip()
         self.username = str(discord_config.get("username") or "CTSV HUST Bot").strip()
         self.avatar_url = str(discord_config.get("avatar_url") or "").strip()
@@ -485,6 +590,7 @@ class DiscordNotifier:
             "activity": self.activity_webhook_url,
             "scholarship": self.scholarship_webhook_url,
             "recruitment": self.recruitment_webhook_url,
+            "ticket_event": self.ticket_event_webhook_url,
         }
         return mapping.get(category) or self.webhook_url
 

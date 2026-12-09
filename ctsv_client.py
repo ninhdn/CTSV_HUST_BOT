@@ -8,12 +8,13 @@ from typing import Any
 
 import requests
 
-from parsers import CTSV_API_BASE
+from parsers import CTSV_API_BASE, CTSV_BKNEXUS_BASE
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_SIGNATURE = "sample string 4"
 RESP_CODE_AUTH_EXPIRED = 104
+RESP_CODE_BKNEXUS_UNAUTHORIZED = 401
 
 
 class CTSVAPIError(RuntimeError):
@@ -30,15 +31,19 @@ class CTSVClient:
         user_name: str = "",
         token_code: str = "",
         sso_bearer_token: str = "",
+        token_bknexus: str = "",
         base_url: str = CTSV_API_BASE,
+        bknexus_base_url: str = CTSV_BKNEXUS_BASE,
         session: requests.Session | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        self.bknexus_base_url = bknexus_base_url.rstrip("/")
         self.timeout = timeout
         self.max_retries = max(1, max_retries)
         self.user_name = user_name.strip()
         self.token_code = token_code.strip()
         self.sso_bearer_token = sso_bearer_token.strip()
+        self.token_bknexus = token_bknexus.strip()
         self.session = session or requests.Session()
         self.session.headers.update({
             "Content-Type": "application/json",
@@ -54,15 +59,21 @@ class CTSVClient:
     def has_auth(self) -> bool:
         return bool(self.user_name and self.token_code)
 
+    @property
+    def has_bknexus_auth(self) -> bool:
+        return bool((self.token_bknexus and self.user_name) or self.sso_bearer_token)
+
     def update_auth(
         self,
         user_name: str = "",
         token_code: str = "",
         sso_bearer_token: str = "",
+        token_bknexus: str = "",
     ) -> None:
         self.user_name = user_name.strip()
         self.token_code = token_code.strip()
         self.sso_bearer_token = sso_bearer_token.strip()
+        self.token_bknexus = token_bknexus.strip()
 
     def post(
         self,
@@ -306,3 +317,91 @@ class CTSVClient:
         if data.get("RespCode") == 0 and isinstance(data.get("RecruitmentInfo"), dict):
             return data["RecruitmentInfo"]
         return None
+
+    def post_bknexus(
+        self,
+        endpoint: str,
+        payload: dict[str, Any] | None = None,
+        use_auth: bool = True,
+    ) -> dict[str, Any]:
+        """POST to https://ctsv.hust.edu.vn/bknexus/<endpoint> with TokenBKNexus auth."""
+        url = f"{self.bknexus_base_url}/{endpoint.lstrip('/')}"
+        body = dict(payload or {})
+        if use_auth:
+            if self.token_bknexus:
+                body["Token"] = self.token_bknexus
+            if self.user_name:
+                body["UserName"] = self.user_name
+
+        last_err: Exception | None = None
+        for attempt in range(1, self.max_retries + 1):
+            try:
+                resp = self.session.post(url, json=body, timeout=self.timeout)
+                if resp.status_code >= 500:
+                    raise requests.HTTPError(
+                        f"HTTP {resp.status_code} from bknexus/{endpoint}",
+                        response=resp,
+                    )
+                resp.raise_for_status()
+                data = resp.json()
+                if not isinstance(data, dict):
+                    raise CTSVAPIError(
+                        f"Unexpected JSON type from bknexus/{endpoint}: {type(data)}"
+                    )
+                return data
+            except (requests.RequestException, ValueError) as exc:
+                last_err = exc
+                if attempt < self.max_retries:
+                    backoff = min(2.0 ** (attempt - 1), 8.0)
+                    logger.warning(
+                        "BKNexus request %s failed (attempt %d/%d): %s — retrying in %.1fs",
+                        endpoint,
+                        attempt,
+                        self.max_retries,
+                        exc,
+                        backoff,
+                    )
+                    time.sleep(backoff)
+
+        raise CTSVAPIError(
+            f"BKNexus request {endpoint} failed after {self.max_retries} attempts: {last_err}"
+        )
+
+    def refresh_bknexus_token(self) -> bool:
+        """Exchange Office 365 AccessToken (adal.idtoken) for a fresh TokenBKNexus."""
+        if not self.sso_bearer_token:
+            return False
+        try:
+            data = self.post_bknexus(
+                "Lab/LoginByAccessToken",
+                {"AccessToken": self.sso_bearer_token},
+                use_auth=False,
+            )
+        except CTSVAPIError as exc:
+            logger.warning("Không thể đổi AccessToken sang TokenBKNexus: %s", exc)
+            return False
+        if data.get("RespCode") == 0 and data.get("Token"):
+            self.token_bknexus = str(data["Token"]).strip()
+            logger.info("Đã tự động làm mới TokenBKNexus từ SSO AccessToken.")
+            return True
+        return False
+
+    def fetch_ticket_events(self) -> tuple[int, str, list[dict[str, Any]]]:
+        """Fetch ticketed events from https://ctsv.hust.edu.vn/dat-ve (bknexus/Event/GetEvents)."""
+        if not self.token_bknexus and self.sso_bearer_token:
+            self.refresh_bknexus_token()
+
+        data = self.post_bknexus("Event/GetEvents", {}, use_auth=True)
+        resp_code = int(data.get("RespCode", -1))
+
+        if (
+            resp_code == RESP_CODE_BKNEXUS_UNAUTHORIZED
+            and self.sso_bearer_token
+            and self.refresh_bknexus_token()
+        ):
+            data = self.post_bknexus("Event/GetEvents", {}, use_auth=True)
+            resp_code = int(data.get("RespCode", -1))
+
+        resp_text = str(data.get("RespText") or "")
+        events = data.get("Events") or []
+        return resp_code, resp_text, events if isinstance(events, list) else []

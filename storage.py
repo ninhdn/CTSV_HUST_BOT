@@ -177,6 +177,7 @@ class StateStore:
             "activities": counts.get("activity", 0),
             "scholarships": counts.get("scholarship", 0),
             "recruitments": counts.get("recruitment", 0),
+            "ticket_events": counts.get("ticket_event", 0),
             "max_seen_aid": self.get_max_seen_aid(),
             "missing_aids_count": len(self.get_missing_aids()),
         }

@@ -8,6 +8,7 @@ Bot Python theo dõi **toàn bộ** hoạt động mới trên [ctsv.hust.edu.vn
   - **Hoạt động & Sự kiện ĐRL**: Quét toàn bộ các trang của `Activity/GetPublishActivity` (không chỉ trang 1), tự động gọi `Activity/GetActivityById` để lấy đầy đủ **Tiêu chí cộng Điểm rèn luyện (`CriteriaLst`)**, người tạo, mô tả HTML sạch và toàn bộ link biểu mẫu (MSForm, Google Form, Facebook...).
   - **Học bổng** (`/hoc-bong/`): Quét `HWScholarship/GetApprovedScholarship` + chi tiết `GetScholarshipById` (giá trị, số lượng, hạn nộp, liên hệ, nội dung).
   - **Tuyển dụng & Việc làm** (`/danh-sach-tuyen-dung/`): Quét `HWRecruitment/GetPublishRecruitment` + chi tiết `GetRecruitmentById` (công ty, vị trí, mức lương, ngành, kỹ năng, hạn nộp).
+  - **Sự kiện đặt vé** (`/dat-ve`): Quét `bknexus/Event/GetEvents` (bắt buộc có `token_bknexus` + `user_name` hoặc `sso_bearer_token`), ping ngay khi có sự kiện đặt vé mới hoặc khi sự kiện chuyển sang trạng thái **MỞ ĐẶT VÉ (`OPEN`)**.
   - **Chế độ đăng nhập nội bộ (tùy chọn)**: Khi bật `ctsv_auth`, bot quét thêm `/Activity/GetActivityByUser`, `Activitie/GetActivityBySemester` và **dò tuần tự `AId` tăng dần** (kèm cửa sổ dò lại ID bị khuyết) để bắt **100% cả các hoạt động nội bộ cấp Khoa/Trường/CLB/Lớp (`Publish = 0`)**.
   - **Phát hiện cập nhật hoạt động**: Tự động báo khi một hoạt động thay đổi hạn đăng ký, thời gian, địa điểm hoặc trạng thái.
   - **An toàn dữ liệu**: Chỉ đánh dấu đã gửi vào `state.db` (SQLite) **sau khi** Discord trả về thành công; tự động xử lý rate-limit (`429`) và retry nếu mạng chập chờn.
@@ -53,11 +54,13 @@ API công khai chỉ trả về các hoạt động được đánh dấu **Publ
        enabled: true,
        user_name: decodeURIComponent(getCookie('UserName')),
        token_code: decodeURIComponent(getCookie('TokenCode')),
+       token_bknexus: decodeURIComponent(getCookie('TokenBKNexus')),
        sso_bearer_token: localStorage.getItem('adal.idtoken') || ''
      }, null, 2));
    })();
    ```
-3. Copy 3 trường `user_name`, `token_code`, `sso_bearer_token` dán vào mục `"ctsv_auth"` trong `ctsv_bot\config.json` và đặt `"enabled": true`.
+3. Copy 4 trường `user_name`, `token_code`, `token_bknexus`, `sso_bearer_token` dán vào mục `"ctsv_auth"` trong `ctsv_bot\config.json` (hoặc đưa vào GitHub Secrets: `CTSV_USER_NAME`, `CTSV_TOKEN_CODE`, `CTSV_BKNEXUS_TOKEN`, `CTSV_SSO_BEARER_TOKEN`).
+   - **Lưu ý riêng cho `/dat-ve`**: Trước khi chạy dòng lệnh trên, hãy mở qua trang `https://ctsv.hust.edu.vn/dat-ve` 1 lần để trình duyệt tự cấp cookie `TokenBKNexus`. Nếu chỉ dùng `/dat-ve` trên GitHub Actions, chỉ cần thêm 2 secret `CTSV_USER_NAME` và `CTSV_BKNEXUS_TOKEN` (thêm `CTSV_SSO_BEARER_TOKEN` để tự gia hạn khi hết hạn).
 
 > **Lưu ý khi token hết hạn**: Khi phiên đăng nhập hết hạn (`RespCode=104`), bot sẽ gửi **1 thông báo cảnh báo duy nhất** lên Discord và **vẫn tiếp tục quét đầy đủ chế độ công khai**. Bạn chỉ cần dán `token_code` mới vào `config.json` — bot sẽ tự động nạp lại ở chu kỳ tiếp theo mà không cần tắt đi bật lại.
 
@@ -120,7 +123,7 @@ Thư mục `ctsv_bot` đã tích hợp sẵn workflow `.github/workflows/ctsv_bo
    - Tạo secret bắt buộc:
      - Name: `DISCORD_WEBHOOK_URL`
      - Secret: dán URL Discord Webhook của bạn.
-   - *(Tùy chọn)* Thêm các secret khác nếu cần: `DISCORD_MENTION` (VD `@everyone` hoặc `<@USER_ID>`), `DISCORD_ACTIVITY_WEBHOOK_URL`, `DISCORD_SCHOLARSHIP_WEBHOOK_URL`, `DISCORD_RECRUITMENT_WEBHOOK_URL`, `CTSV_AUTH_ENABLED` (`true`), `CTSV_USER_NAME`, `CTSV_TOKEN_CODE`, `CTSV_SSO_BEARER_TOKEN`, `CTSV_SEMESTER`.
+   - *(Tùy chọn)* Thêm các secret khác nếu cần: `DISCORD_MENTION` (VD `@everyone` hoặc `<@USER_ID>`), `DISCORD_ACTIVITY_WEBHOOK_URL`, `DISCORD_SCHOLARSHIP_WEBHOOK_URL`, `DISCORD_RECRUITMENT_WEBHOOK_URL`, `DISCORD_TICKET_EVENT_WEBHOOK_URL`, `CTSV_BKNEXUS_TOKEN`, `CTSV_AUTH_ENABLED` (`true`), `CTSV_USER_NAME`, `CTSV_TOKEN_CODE`, `CTSV_SSO_BEARER_TOKEN`, `CTSV_SEMESTER`.
 4. **Bật quyền ghi cho Workflow** (để bot tự lưu `state.db` vào nhánh riêng `bot-state`):
    - Vào **Settings → Actions → General → Workflow permissions** → chọn **Read and write permissions** → nhấn **Save**.
 5. **Chạy khởi tạo lần đầu**:

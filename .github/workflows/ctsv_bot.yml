@@ -2,9 +2,10 @@ name: CTSV HUST Bot
 
 on:
   schedule:
-    # Quét mỗi 5 phút (miễn phí không giới hạn phút trên Public repository).
-    # Nếu dùng Private repository (giới hạn 2.000 phút miễn phí/tháng), đổi thành '*/30 * * * *'.
-    - cron: '*/5 * * * *'
+    # Quét mỗi 15 phút ở các phút lệch cao điểm (:03, :18, :33, :48) để tránh bị GitHub Actions
+    # bỏ qua lượt chạy vào phút tròn :00/:05. Miễn phí không giới hạn phút trên Public repository.
+    # Nếu dùng Private repository (giới hạn 2.000 phút/tháng), đổi thành '3,33 * * * *'.
+    - cron: '3,18,33,48 * * * *'
   workflow_dispatch:
     inputs:
       action:
@@ -63,11 +64,13 @@ jobs:
           DISCORD_ACTIVITY_WEBHOOK_URL: ${{ secrets.DISCORD_ACTIVITY_WEBHOOK_URL }}
           DISCORD_SCHOLARSHIP_WEBHOOK_URL: ${{ secrets.DISCORD_SCHOLARSHIP_WEBHOOK_URL }}
           DISCORD_RECRUITMENT_WEBHOOK_URL: ${{ secrets.DISCORD_RECRUITMENT_WEBHOOK_URL }}
+          DISCORD_TICKET_EVENT_WEBHOOK_URL: ${{ secrets.DISCORD_TICKET_EVENT_WEBHOOK_URL }}
           DISCORD_MENTION: ${{ secrets.DISCORD_MENTION }}
           CTSV_AUTH_ENABLED: ${{ secrets.CTSV_AUTH_ENABLED }}
           CTSV_USER_NAME: ${{ secrets.CTSV_USER_NAME }}
           CTSV_TOKEN_CODE: ${{ secrets.CTSV_TOKEN_CODE }}
           CTSV_SSO_BEARER_TOKEN: ${{ secrets.CTSV_SSO_BEARER_TOKEN }}
+          CTSV_BKNEXUS_TOKEN: ${{ secrets.CTSV_BKNEXUS_TOKEN }}
           CTSV_SEMESTER: ${{ secrets.CTSV_SEMESTER }}
         run: |
           ACTION="${{ github.event.inputs.action || 'scan' }}"

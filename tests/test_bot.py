@@ -14,7 +14,7 @@ if str(BOT_DIR) not in sys.path:
     sys.path.insert(0, str(BOT_DIR))
 
 from bot import CTSVBot, apply_env_overrides
-from ctsv_client import RESP_CODE_AUTH_EXPIRED
+from ctsv_client import CTSVClient, RESP_CODE_AUTH_EXPIRED, RESP_CODE_BKNEXUS_UNAUTHORIZED
 from discord_notifier import (
     DiscordNotifier,
     MAX_FIELD_VALUE,
@@ -23,6 +23,7 @@ from discord_notifier import (
     build_activity_embed,
     build_recruitment_embed,
     build_scholarship_embed,
+    build_ticket_event_embed,
     embed_char_count,
 )
 from parsers import (
@@ -32,9 +33,11 @@ from parsers import (
     build_recruitment_url,
     build_scholarship_url,
     diff_activity,
+    diff_ticket_event,
     format_datetime_vi,
     html_to_text_and_links,
     slugify_vi,
+    ticket_event_fingerprint,
 )
 from storage import StateStore
 
@@ -295,6 +298,7 @@ class TestCTSVBotWorkflow(unittest.TestCase):
         }
         client = MagicMock()
         client.has_auth = False
+        client.has_bknexus_auth = False
         client.fetch_all_publish_activities.return_value = [act1]
         client.fetch_all_scholarships.return_value = [{"DocumentId": 10, "Title": "HB cũ"}]
         client.fetch_all_recruitments.return_value = [{"DocumentId": 20, "Title": "TD cũ"}]
@@ -370,6 +374,7 @@ class TestCTSVBotWorkflow(unittest.TestCase):
 
         client = MagicMock()
         client.has_auth = True
+        client.has_bknexus_auth = False
         client.user_name = "20231234"
         client.token_code = "secret_token_1"
         client.check_auth_valid.return_value = (True, 0, "OK")
@@ -416,6 +421,7 @@ class TestCTSVBotWorkflow(unittest.TestCase):
 
         client = MagicMock()
         client.has_auth = True
+        client.has_bknexus_auth = False
         client.user_name = "20231234"
         client.token_code = "expired_token"
         client.check_auth_valid.return_value = (False, RESP_CODE_AUTH_EXPIRED, "Phiên đăng nhập đã hết hạn")
@@ -439,6 +445,134 @@ class TestCTSVBotWorkflow(unittest.TestCase):
         s2 = bot.run_cycle()
         self.assertEqual(s2["new_activities"], 0)
         self.assertEqual(notifier.send_embed.call_count, 2)
+
+
+class TestTicketEvents(unittest.TestCase):
+    def test_fingerprint_ignores_seat_churn_and_catches_open_state(self) -> None:
+        ev_old = {
+            "Id": 55,
+            "Title": "Đêm nhạc Bách Khoa",
+            "State": "UPCOMING",
+            "StateText": "Sắp mở",
+            "StartTime": "2026-12-20 19:00:00",
+            "EndTime": "2026-12-20 22:00:00",
+            "CloseTime": "2026-12-19 23:59:00",
+            "Location": "Hội trường C2",
+            "Capacity": 500,
+            "Registered": 10,
+            "Remaining": 490,
+            "GroupName": "Văn nghệ",
+        }
+        ev_seats_only = dict(ev_old, Registered=120, Remaining=380)
+        self.assertEqual(ticket_event_fingerprint(ev_old), ticket_event_fingerprint(ev_seats_only))
+
+        ev_opened = dict(ev_old, State="OPEN", StateText="Đang mở")
+        self.assertNotEqual(ticket_event_fingerprint(ev_old), ticket_event_fingerprint(ev_opened))
+        diffs = diff_ticket_event(ev_old, ev_opened)
+        self.assertEqual(diffs[0][0], "Trạng thái đặt vé")
+
+    def test_build_ticket_event_embed(self) -> None:
+        ev = {
+            "Id": 77,
+            "Title": "Hội thảo AI 2026",
+            "Content": "<p>Chi tiết tại https://hust.edu.vn/ai</p>",
+            "State": "OPEN",
+            "StateText": "Đang mở",
+            "StartTime": "2026-12-22 08:00:00",
+            "EndTime": "2026-12-22 11:30:00",
+            "CloseTime": "2026-12-21 17:00:00",
+            "Location": "C2",
+            "Capacity": 0,
+            "Registered": 42,
+            "Remaining": 0,
+            "AllowCancel": True,
+        }
+        embed = build_ticket_event_embed(ev)
+        self.assertIn("77", embed["title"])
+        self.assertEqual(embed["url"], "https://ctsv.hust.edu.vn/dat-ve")
+        self.assertLessEqual(embed_char_count(embed), 5600)
+        seat_fields = [f["value"] for f in embed["fields"] if f["name"] == "💺 Số chỗ"]
+        self.assertIn("không giới hạn", seat_fields[0])
+
+    def test_client_auto_refreshes_bknexus_token_on_401(self) -> None:
+        mock_session = MagicMock()
+        r_401 = MagicMock(status_code=200)
+        r_401.json.return_value = {"RespCode": 401, "RespText": "Phiên đăng nhập không hợp lệ"}
+
+        r_refresh = MagicMock(status_code=200)
+        r_refresh.json.return_value = {"RespCode": 0, "Token": "fresh_bknexus_tok"}
+
+        r_ok = MagicMock(status_code=200)
+        r_ok.json.return_value = {"RespCode": 0, "RespText": "OK", "Events": [{"Id": 1, "Title": "SK 1"}]}
+
+        mock_session.post.side_effect = [r_401, r_refresh, r_ok]
+        client = CTSVClient(
+            user_name="20231234",
+            token_bknexus="expired_tok",
+            sso_bearer_token="sso_id_tok",
+            session=mock_session,
+        )
+        code, _, events = client.fetch_ticket_events()
+        self.assertEqual(code, 0)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(client.token_bknexus, "fresh_bknexus_tok")
+        self.assertEqual(mock_session.post.call_count, 3)
+
+    def test_bot_ticket_events_seed_new_update_and_single_401_warning(self) -> None:
+        store = StateStore(":memory:")
+        self.addCleanup(store.close)
+        store.mark_initialized()  # Simulate existing DB from before /dat-ve was added
+
+        cfg = {
+            "discord": {"webhook_url": "https://discord.com/api/webhooks/1/2", "request_delay_seconds": 0.0},
+            "ctsv_auth": {"enabled": False, "user_name": "20231234", "token_bknexus": "tok_bk"},
+            "feeds": {
+                "activities": False,
+                "scholarships": False,
+                "recruitments": False,
+                "ticket_events": True,
+                "notify_ticket_event_updates": True,
+            },
+            "polling": {"page_size": 1000},
+        }
+        client = MagicMock()
+        client.has_auth = False
+        client.has_bknexus_auth = True
+        client.user_name = "20231234"
+        client.token_bknexus = "tok_bk"
+        client.sso_bearer_token = ""
+
+        notifier = MagicMock()
+        notifier.send_thumbnail = False
+        notifier.send_embed.return_value = True
+
+        bot = CTSVBot(cfg, client=client, notifier=notifier, store=store)
+
+        ev1 = {"Id": 10, "Title": "SK cũ", "State": "UPCOMING", "StateText": "Sắp mở", "Capacity": 100, "Registered": 0, "Remaining": 100}
+        client.fetch_ticket_events.return_value = (0, "OK", [ev1])
+
+        # First /dat-ve run seeds silently even though DB was already initialized
+        s1 = bot.run_cycle()
+        self.assertEqual(s1["new_ticket_events"], 0)
+        self.assertEqual(notifier.send_embed.call_count, 0)
+        self.assertEqual(store.get_meta("ticket_events_initialized"), "1")
+
+        # Second run: new event #11 + event #10 transitions UPCOMING -> OPEN
+        ev1_open = dict(ev1, State="OPEN", StateText="Đang mở")
+        ev2 = {"Id": 11, "Title": "SK mới", "State": "OPEN", "StateText": "Đang mở", "Capacity": 200, "Registered": 5, "Remaining": 195}
+        client.fetch_ticket_events.return_value = (0, "OK", [ev1_open, ev2])
+
+        s2 = bot.run_cycle()
+        self.assertEqual(s2["new_ticket_events"], 1)
+        self.assertEqual(s2["updated_ticket_events"], 1)
+        self.assertEqual(notifier.send_embed.call_count, 2)
+
+        # Third & fourth run: 401 unauthorized -> notifies warning ONCE only
+        client.fetch_ticket_events.return_value = (RESP_CODE_BKNEXUS_UNAUTHORIZED, "Hết hạn", [])
+        bot.run_cycle()
+        self.assertEqual(notifier.send_embed.call_count, 3)
+        bot.run_cycle()
+        self.assertEqual(notifier.send_embed.call_count, 3)
 
 
 if __name__ == "__main__":

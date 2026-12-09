@@ -14,6 +14,8 @@ from bs4 import BeautifulSoup
 
 CTSV_WEB_BASE = "https://ctsv.hust.edu.vn"
 CTSV_API_BASE = "https://ctsv.hust.edu.vn/api-t"
+CTSV_BKNEXUS_BASE = "https://ctsv.hust.edu.vn/bknexus"
+CTSV_TICKET_EVENTS_URL = f"{CTSV_WEB_BASE}/dat-ve"
 
 _URL_RE = re.compile(r"https?://[^\s<>\"'{}|\\^`\[\]]+", re.IGNORECASE)
 _TRAILING_PUNCT = ".,;:!?)]}\"'"
@@ -241,3 +243,53 @@ def recruitment_fingerprint(rec: dict[str, Any]) -> str:
         "Status": rec.get("Status"),
     }
     return _stable_hash(key_fields)
+
+
+def ticket_event_fingerprint(ev: dict[str, Any]) -> str:
+    """Stable fingerprint for /dat-ve events (excludes Registered/Remaining to avoid seat-count spam)."""
+    key_fields = {
+        "Title": str(ev.get("Title") or "").strip(),
+        "State": str(ev.get("State") or "").strip(),
+        "StateText": str(ev.get("StateText") or "").strip(),
+        "StartTime": str(ev.get("StartTime") or "").strip(),
+        "EndTime": str(ev.get("EndTime") or "").strip(),
+        "CloseTime": str(ev.get("CloseTime") or "").strip(),
+        "Location": str(ev.get("Location") or "").strip(),
+        "Capacity": ev.get("Capacity"),
+        "GroupName": str(ev.get("GroupName") or "").strip(),
+    }
+    return _stable_hash(key_fields)
+
+
+def diff_ticket_event(old: dict[str, Any], new: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Return meaningful changes on a /dat-ve ticketed event (e.g. UPCOMING -> OPEN)."""
+    diffs: list[tuple[str, str, str]] = []
+
+    def _fmt_state(ev: dict[str, Any]) -> str:
+        st_text = str(ev.get("StateText") or "").strip()
+        st_code = str(ev.get("State") or "").strip()
+        if st_text and st_code and st_text != st_code:
+            return f"{st_text} ({st_code})"
+        return st_text or st_code
+
+    old_state = _fmt_state(old)
+    new_state = _fmt_state(new)
+    if old_state != new_state:
+        diffs.append(("Trạng thái đặt vé", old_state or "(trống)", new_state or "(trống)"))
+
+    checks = [
+        ("Title", "Tên sự kiện", lambda v: str(v or "").strip()),
+        ("StartTime", "Thời gian bắt đầu", format_datetime_vi),
+        ("EndTime", "Thời gian kết thúc", format_datetime_vi),
+        ("CloseTime", "Hạn đặt vé", format_datetime_vi),
+        ("Location", "Địa điểm", lambda v: str(v or "").strip()),
+        ("Capacity", "Tổng số chỗ", lambda v: "Không giới hạn" if v == 0 else str(v if v is not None else "")),
+        ("GroupName", "Nhóm sự kiện", lambda v: str(v or "").strip()),
+    ]
+    for key, label, formatter in checks:
+        old_val = formatter(old.get(key))
+        new_val = formatter(new.get(key))
+        if old_val != new_val:
+            diffs.append((label, old_val or "(trống)", new_val or "(trống)"))
+
+    return diffs
