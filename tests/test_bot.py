@@ -711,7 +711,10 @@ class TestTokenRefresher(unittest.TestCase):
         fake_user = MagicMock()
         fake_user.is_visible.return_value = True
         fake_pass = MagicMock()
-        fake_pass.is_visible.return_value = True
+        # Two-step ADFS: password hidden before #nextButton click, visible after!
+        fake_pass.is_visible.side_effect = [False, True]
+        fake_next = MagicMock()
+        fake_next.is_visible.return_value = True
         fake_btn = MagicMock()
 
         def locator_side_effect(sel: str):
@@ -720,6 +723,8 @@ class TestTokenRefresher(unittest.TestCase):
                 m.first = fake_user
             elif sel == "#passwordInput":
                 m.first = fake_pass
+            elif sel == "#nextButton":
+                m.first = fake_next
             else:
                 m.first = fake_btn
             return m
@@ -733,10 +738,12 @@ class TestTokenRefresher(unittest.TestCase):
         # Non-ADFS URL -> does nothing
         fake_page.url = "https://ctsv.hust.edu.vn/dat-ve"
         self.assertFalse(submit_adfs_login_if_present(fake_page, "sv@sis.hust.edu.vn", "pw"))
-        # ADFS URL + valid credentials -> fills and clicks once
+        # ADFS URL + valid credentials -> fills email, clicks #nextButton, waits, fills password, clicks #submitButton
         fake_page.url = "https://asso.hust.edu.vn/adfs/oauth2/authorize?client_id=test"
         self.assertTrue(submit_adfs_login_if_present(fake_page, "sv@sis.hust.edu.vn", "secret_pw"))
         fake_user.fill.assert_called_once_with("sv@sis.hust.edu.vn", timeout=3000)
+        fake_next.click.assert_called_once_with(timeout=3000)
+        fake_pass.wait_for.assert_called_once_with(state="visible", timeout=5000)
         fake_pass.fill.assert_called_once_with("secret_pw", timeout=3000)
         fake_btn.click.assert_called_once_with(timeout=3000)
 

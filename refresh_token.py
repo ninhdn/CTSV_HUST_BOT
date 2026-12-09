@@ -243,10 +243,18 @@ def submit_adfs_login_if_present(page: Any, hust_email: str, hust_password: str)
     try:
         user_input = page.locator("#userNameInput").first
         pass_input = page.locator("#passwordInput").first
+        next_btn = page.locator("#nextButton").first
         submit_btn = page.locator("#submitButton").first
-        if not (user_input.is_visible(timeout=1000) and pass_input.is_visible(timeout=1000)):
+
+        if user_input.is_visible(timeout=1000):
+            user_input.fill(email, timeout=3000)
+            if not pass_input.is_visible(timeout=400) and next_btn.is_visible(timeout=1000):
+                next_btn.click(timeout=3000)
+                pass_input.wait_for(state="visible", timeout=5000)
+
+        if not pass_input.is_visible(timeout=1000):
             return False
-        user_input.fill(email, timeout=3000)
+
         pass_input.fill(password, timeout=3000)
         submit_btn.click(timeout=3000)
         logger.info("Đã tự động điền form đăng nhập ADFS (asso.hust.edu.vn).")
