@@ -555,14 +555,29 @@ class TestTicketEvents(unittest.TestCase):
 
         bot = CTSVBot(cfg, client=client, notifier=notifier, store=store)
 
-        ev1 = {"Id": 10, "Title": "SK cũ", "State": "UPCOMING", "StateText": "Sắp mở", "Capacity": 100, "Registered": 0, "Remaining": 100}
+        ev1 = {
+            "Id": 10,
+            "Title": "SK cũ",
+            "State": "UPCOMING",
+            "StateText": "Sắp mở",
+            "Capacity": 100,
+            "Registered": 0,
+            "Remaining": 100,
+            "MyTicket": {"TicketCode": "SECRET-QR-001", "Phone": "0912345678", "SeatNo": 5},
+            "BlockedBy": 9,
+            "BlockedText": "Đã chọn buổi khác",
+        }
         client.fetch_ticket_events.return_value = (0, "OK", [ev1])
 
-        # First /dat-ve run seeds silently even though DB was already initialized
+        # First /dat-ve run seeds silently and MUST strip personal MyTicket / BlockedBy fields
         s1 = bot.run_cycle()
         self.assertEqual(s1["new_ticket_events"], 0)
         self.assertEqual(notifier.send_embed.call_count, 0)
         self.assertEqual(store.get_meta("ticket_events_initialized"), "1")
+        saved_ev1 = store.get_item("ticket_event", 10)["data"]
+        self.assertNotIn("MyTicket", saved_ev1)
+        self.assertNotIn("BlockedBy", saved_ev1)
+        self.assertNotIn("BlockedText", saved_ev1)
 
         # Second run: new event #11 + event #10 transitions UPCOMING -> OPEN
         ev1_open = dict(ev1, State="OPEN", StateText="Đang mở")
@@ -660,7 +675,7 @@ class TestTokenRefresher(unittest.TestCase):
             "owner/repo",
             "pat_123",
             {
-                "CTSV_USER_NAME": "202416310",
+                "CTSV_USER_NAME": "20230001",
                 "CTSV_BKNEXUS_TOKEN": "tok_abc",
                 "CTSV_TOKEN_CODE": "",
             },
@@ -683,12 +698,12 @@ class TestTokenRefresher(unittest.TestCase):
             )
             changed = update_local_config_tokens(
                 cfg_file,
-                {"user_name": "202416310", "token_bknexus": "fresh_tok", "sso_bearer_token": "sso_1"},
+                {"user_name": "20230001", "token_bknexus": "fresh_tok", "sso_bearer_token": "sso_1"},
             )
             self.assertTrue(changed)
             saved = json.loads(cfg_file.read_text(encoding="utf-8"))
             self.assertEqual(saved["discord"]["webhook_url"], "https://discord.com/api/webhooks/1/keep")
-            self.assertEqual(saved["ctsv_auth"]["user_name"], "202416310")
+            self.assertEqual(saved["ctsv_auth"]["user_name"], "20230001")
             self.assertEqual(saved["ctsv_auth"]["token_bknexus"], "fresh_tok")
             self.assertEqual(saved["ctsv_auth"]["sso_bearer_token"], "sso_1")
 

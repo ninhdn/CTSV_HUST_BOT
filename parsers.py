@@ -245,6 +245,14 @@ def recruitment_fingerprint(rec: dict[str, Any]) -> str:
     return _stable_hash(key_fields)
 
 
+_PERSONAL_TICKET_KEYS = {"MyTicket", "BlockedBy", "BlockedText"}
+
+
+def sanitize_ticket_event(ev: dict[str, Any]) -> dict[str, Any]:
+    """Strip user-specific booking fields (Phone, TicketCode, SeatNo, Note) before saving to DB."""
+    return {k: v for k, v in ev.items() if k not in _PERSONAL_TICKET_KEYS}
+
+
 def ticket_event_fingerprint(ev: dict[str, Any]) -> str:
     """Stable fingerprint for /dat-ve events (excludes Registered/Remaining to avoid seat-count spam)."""
     key_fields = {

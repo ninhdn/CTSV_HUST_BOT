@@ -37,6 +37,7 @@ from parsers import (
     format_criteria_list,
     format_datetime_vi,
     recruitment_fingerprint,
+    sanitize_ticket_event,
     scholarship_fingerprint,
     ticket_event_fingerprint,
 )
@@ -621,24 +622,26 @@ class CTSVBot:
                             fp = ticket_event_fingerprint(ev)
                             existing = self.store.get_item("ticket_event", eid)
 
+                            safe_ev = sanitize_ticket_event(ev)
+
                             if ticket_seed:
                                 if not dry_run:
                                     self.store.upsert_item(
                                         "ticket_event",
                                         eid,
-                                        str(ev.get("Title") or ""),
+                                        str(safe_ev.get("Title") or ""),
                                         fp,
-                                        ev,
+                                        safe_ev,
                                     )
                                 continue
 
                             if existing is None:
-                                embed = build_ticket_event_embed(ev, is_update=False)
+                                embed = build_ticket_event_embed(safe_ev, is_update=False)
                                 if dry_run:
                                     logger.info(
                                         "[DRY-RUN] Sẽ ping SỰ KIỆN ĐẶT VÉ MỚI #%d: %s",
                                         eid,
-                                        ev.get("Title"),
+                                        safe_ev.get("Title"),
                                     )
                                     summary["new_ticket_events"] += 1
                                 else:
@@ -646,28 +649,28 @@ class CTSVBot:
                                         self.store.upsert_item(
                                             "ticket_event",
                                             eid,
-                                            str(ev.get("Title") or ""),
+                                            str(safe_ev.get("Title") or ""),
                                             fp,
-                                            ev,
+                                            safe_ev,
                                         )
                                         summary["new_ticket_events"] += 1
                                         logger.info(
                                             "Đã ping sự kiện đặt vé mới #%d: %s",
                                             eid,
-                                            ev.get("Title"),
+                                            safe_ev.get("Title"),
                                         )
                                     else:
                                         summary["errors"] += 1
                             elif notify_ticket_updates and existing["fingerprint"] != fp:
-                                diffs = diff_ticket_event(existing["data"], ev)
+                                diffs = diff_ticket_event(existing["data"], safe_ev)
                                 if diffs:
-                                    embed = build_ticket_event_embed(ev, is_update=True, diffs=diffs)
+                                    embed = build_ticket_event_embed(safe_ev, is_update=True, diffs=diffs)
                                     if dry_run:
                                         logger.info(
                                             "[DRY-RUN] Sẽ ping CẬP NHẬT SỰ KIỆN ĐẶT VÉ #%d (%d thay đổi): %s",
                                             eid,
                                             len(diffs),
-                                            ev.get("Title"),
+                                            safe_ev.get("Title"),
                                         )
                                         summary["updated_ticket_events"] += 1
                                     else:
@@ -675,9 +678,9 @@ class CTSVBot:
                                             self.store.upsert_item(
                                                 "ticket_event",
                                                 eid,
-                                                str(ev.get("Title") or ""),
+                                                str(safe_ev.get("Title") or ""),
                                                 fp,
-                                                ev,
+                                                safe_ev,
                                             )
                                             summary["updated_ticket_events"] += 1
                                             logger.info("Đã ping cập nhật sự kiện đặt vé #%d.", eid)
@@ -687,9 +690,9 @@ class CTSVBot:
                                     self.store.upsert_item(
                                         "ticket_event",
                                         eid,
-                                        str(ev.get("Title") or ""),
+                                        str(safe_ev.get("Title") or ""),
                                         fp,
-                                        ev,
+                                        safe_ev,
                                     )
 
                         if ticket_seed and not dry_run:
