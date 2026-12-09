@@ -15,6 +15,11 @@ if str(BOT_DIR) not in sys.path:
 
 from bot import CTSVBot, apply_env_overrides, run_polling_loop
 from ctsv_client import CTSVClient, RESP_CODE_AUTH_EXPIRED, RESP_CODE_BKNEXUS_UNAUTHORIZED
+from refresh_token import (
+    encrypt_github_secret,
+    update_github_secrets,
+    update_local_config_tokens,
+)
 from discord_notifier import (
     DiscordNotifier,
     MAX_FIELD_VALUE,
@@ -436,10 +441,11 @@ class TestCTSVBotWorkflow(unittest.TestCase):
 
         bot = CTSVBot(self._make_config(True), client=client, notifier=notifier, store=store)
 
-        # Cycle 1: sends 1 auth-expired warning + 1 public activity = 2 embeds
+        # Cycle 1: sends 1 auth-expired warning (without mention) + 1 public activity = 2 embeds
         s1 = bot.run_cycle()
         self.assertEqual(s1["new_activities"], 1)
         self.assertEqual(notifier.send_embed.call_count, 2)
+        self.assertIs(notifier.send_embed.call_args_list[0].kwargs.get("include_mention"), False)
 
         # Cycle 2 with same expired token: does NOT spam auth-expired warning again!
         s2 = bot.run_cycle()
@@ -567,10 +573,11 @@ class TestTicketEvents(unittest.TestCase):
         self.assertEqual(s2["updated_ticket_events"], 1)
         self.assertEqual(notifier.send_embed.call_count, 2)
 
-        # Third & fourth run: 401 unauthorized -> notifies warning ONCE only
+        # Third & fourth run: 401 unauthorized -> notifies warning ONCE only (without @everyone)
         client.fetch_ticket_events.return_value = (RESP_CODE_BKNEXUS_UNAUTHORIZED, "Hết hạn", [])
         bot.run_cycle()
         self.assertEqual(notifier.send_embed.call_count, 3)
+        self.assertIs(notifier.send_embed.call_args_list[-1].kwargs.get("include_mention"), False)
         bot.run_cycle()
         self.assertEqual(notifier.send_embed.call_count, 3)
 
@@ -622,6 +629,67 @@ class TestPollingLoop(unittest.TestCase):
         self.assertEqual(totals["errors"], 1)
         self.assertEqual(totals["new_activities"], 1)
         self.assertEqual(totals["new_ticket_events"], 1)
+
+
+class TestTokenRefresher(unittest.TestCase):
+    def test_encrypt_github_secret_round_trip(self) -> None:
+        import base64
+        from nacl import encoding, public
+
+        priv = public.PrivateKey.generate()
+        pub_b64 = priv.public_key.encode(encoding.Base64Encoder()).decode("utf-8")
+        cipher_b64 = encrypt_github_secret(pub_b64, "my_bknexus_secret_123")
+        decrypted = public.SealedBox(priv).decrypt(base64.b64decode(cipher_b64)).decode("utf-8")
+        self.assertEqual(decrypted, "my_bknexus_secret_123")
+
+    def test_update_github_secrets_skips_empty_and_puts_encrypted(self) -> None:
+        from nacl import encoding, public
+
+        priv = public.PrivateKey.generate()
+        pub_b64 = priv.public_key.encode(encoding.Base64Encoder()).decode("utf-8")
+
+        mock_session = MagicMock()
+        r_key = MagicMock(status_code=200)
+        r_key.json.return_value = {"key_id": "key_42", "key": pub_b64}
+        r_put = MagicMock(status_code=204)
+        mock_session.get.return_value = r_key
+        mock_session.put.return_value = r_put
+
+        updated = update_github_secrets(
+            "owner/repo",
+            "pat_123",
+            {
+                "CTSV_USER_NAME": "202416310",
+                "CTSV_BKNEXUS_TOKEN": "tok_abc",
+                "CTSV_TOKEN_CODE": "",
+            },
+            session=mock_session,
+        )
+        self.assertEqual(updated, ["CTSV_USER_NAME", "CTSV_BKNEXUS_TOKEN"])
+        self.assertEqual(mock_session.put.call_count, 2)
+
+    def test_update_local_config_tokens_preserves_webhook(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_file = Path(tmp) / "config.json"
+            cfg_file.write_text(
+                json.dumps({
+                    "discord": {"webhook_url": "https://discord.com/api/webhooks/1/keep"},
+                    "ctsv_auth": {"enabled": False, "user_name": "", "token_bknexus": "old"},
+                }),
+                encoding="utf-8",
+            )
+            changed = update_local_config_tokens(
+                cfg_file,
+                {"user_name": "202416310", "token_bknexus": "fresh_tok", "sso_bearer_token": "sso_1"},
+            )
+            self.assertTrue(changed)
+            saved = json.loads(cfg_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["discord"]["webhook_url"], "https://discord.com/api/webhooks/1/keep")
+            self.assertEqual(saved["ctsv_auth"]["user_name"], "202416310")
+            self.assertEqual(saved["ctsv_auth"]["token_bknexus"], "fresh_tok")
+            self.assertEqual(saved["ctsv_auth"]["sso_bearer_token"], "sso_1")
 
 
 if __name__ == "__main__":

@@ -175,7 +175,27 @@ Các mục công khai (Sự kiện công khai, Học bổng, Tuyển dụng) ch�
    ```
 4. Copy các giá trị in ra để dán vào **GitHub Secrets** (Cách 1) hoặc mục `"ctsv_auth"` trong `config.json` (Cách 2).
 
-> **Khi token hết hạn**: Bot sẽ gửi **1 cảnh báo duy nhất** lên Discord (không spam) và **vẫn tiếp tục quét đầy đủ các mục công khai**. Khi bạn cập nhật token mới vào `config.json` (hoặc GitHub Secrets), bot sẽ tự động quét lại bình thường.
+> **Khi token hết hạn**: Bot sẽ gửi **1 cảnh báo im lặng (không `@everyone`)** lên Discord và **vẫn tiếp tục quét đầy đủ các mục công khai**. Khi bạn cập nhật token mới vào `config.json` (hoặc GitHub Secrets), bot sẽ tự động quét lại bình thường.
+
+### (Tùy chọn) Tự động gia hạn `TokenBKNexus` mỗi 8 giờ trên Windows
+
+Vì `TokenBKNexus` của trang `/dat-ve` hết hạn sau ~12 giờ, bạn có thể bật script tự gia hạn chạy ngầm trên Windows (dùng profile Chrome đã tích **"Duy trì đăng nhập"** Office 365) để tự đẩy token mới lên **GitHub Secrets**:
+
+1. Cài thêm thư viện local (`playwright` và `PyNaCl`):
+   ```powershell
+   pip install -r requirements-local.txt
+   ```
+2. Tạo Fine-grained PAT trên GitHub có quyền **`Repository permissions → Secrets: Read and write`** cho repo bot của bạn.
+3. Copy `refresh_config.example.json` thành `refresh_config.json`, điền `github_repo` và `github_pat`.
+4. Chạy đăng nhập Office 365 lần đầu (nhớ tick **Yes / Duy trì đăng nhập**):
+   ```powershell
+   python refresh_token.py --login
+   ```
+5. Cài lịch chạy tự động trên Windows Task Scheduler (tự chạy mỗi 8 giờ & ngay khi mở máy):
+   ```powershell
+   .\setup_refresh_task.ps1
+   ```
+   *(Muốn gỡ lịch tự động sau này: `.\setup_refresh_task.ps1 -Remove`.)*
 
 ---
 

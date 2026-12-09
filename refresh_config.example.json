@@ -1,0 +1,11 @@
+{
+  "github_repo": "YOUR_GITHUB_USERNAME/CTSV_HUST_BOT",
+  "github_pat": "github_pat_WITH_SECRETS_READ_WRITE",
+  "browser_channel": "chrome",
+  "profile_dir": ".browser_profile",
+  "update_local_config": true,
+  "update_github_secrets": true,
+  "notify_discord_on_relogin_needed": true,
+  "headless_timeout_seconds": 45,
+  "login_timeout_seconds": 300
+}

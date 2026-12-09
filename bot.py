@@ -338,7 +338,11 @@ class CTSVBot:
                     notified = self.store.get_meta("auth_expired_notified_token")
                     if notified != t_hash:
                         warn_embed = build_auth_expired_embed(self.client.user_name, resp_text)
-                        if self.notifier.send_embed(warn_embed, category="activity"):
+                        if self.notifier.send_embed(
+                            warn_embed,
+                            category="activity",
+                            include_mention=False,
+                        ):
                             self.store.set_meta("auth_expired_notified_token", t_hash)
             else:
                 auth_ok = True
@@ -596,7 +600,11 @@ class CTSVBot:
                                     self.client.user_name,
                                     resp_text,
                                 )
-                                if self.notifier.send_embed(warn_embed, category="ticket_event"):
+                                if self.notifier.send_embed(
+                                    warn_embed,
+                                    category="ticket_event",
+                                    include_mention=False,
+                                ):
                                     self.store.set_meta("bknexus_auth_expired_notified_token", t_hash)
                     elif code != 0:
                         summary["errors"] += 1

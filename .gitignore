@@ -5,6 +5,10 @@ state.db-wal
 state.db-shm
 ctsv_bot.log
 ctsv_bot.log.*
+refresh_config.json
+refresh_token.log
+refresh_token.log.*
+.browser_profile/
 __pycache__/
 *.pyc
 .venv/
