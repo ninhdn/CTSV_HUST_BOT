@@ -186,7 +186,7 @@ Vì `TokenBKNexus` của trang `/dat-ve` hết hạn sau ~12 giờ, bạn có th
    pip install -r requirements-local.txt
    ```
 2. Tạo Fine-grained PAT trên GitHub có quyền **`Repository permissions → Secrets: Read and write`** cho repo bot của bạn.
-3. Copy `refresh_config.example.json` thành `refresh_config.json`, điền `github_repo` và `github_pat`.
+3. Copy `refresh_config.example.json` thành `refresh_config.json`, điền `github_repo`, `github_pat` (và điền `hust_email` + `hust_password` cục bộ nếu muốn chạy ngầm hoàn toàn không cần mở cửa sổ đăng nhập, vì ADFS `asso.hust.edu.vn` tắt nút *Keep me signed in*; file `refresh_config.json` đã được `.gitignore` chặn nên không bao giờ đẩy lên GitHub).
 4. Chạy đăng nhập Office 365 lần đầu (nhớ tick **Yes / Duy trì đăng nhập**):
    ```powershell
    python refresh_token.py --login

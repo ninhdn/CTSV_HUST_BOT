@@ -223,6 +223,52 @@ def click_o365_login_if_present(page: Any) -> bool:
     return False
 
 
+def submit_adfs_login_if_present(page: Any, hust_email: str, hust_password: str) -> bool:
+    """Fill HUST ADFS (asso.hust.edu.vn) login form once when local credentials are provided."""
+    email = str(hust_email or "").strip()
+    password = str(hust_password or "")
+    if (
+        not email
+        or not password
+        or "YOUR_HUST" in email
+        or "DÁN_" in email
+        or "DÁN_" in password
+    ):
+        return False
+
+    current_url = str(getattr(page, "url", "") or "")
+    if not current_url.startswith("https://asso.hust.edu.vn/"):
+        return False
+
+    try:
+        user_input = page.locator("#userNameInput").first
+        pass_input = page.locator("#passwordInput").first
+        submit_btn = page.locator("#submitButton").first
+        if not (user_input.is_visible(timeout=1000) and pass_input.is_visible(timeout=1000)):
+            return False
+        user_input.fill(email, timeout=3000)
+        pass_input.fill(password, timeout=3000)
+        submit_btn.click(timeout=3000)
+        logger.info("Đã tự động điền form đăng nhập ADFS (asso.hust.edu.vn).")
+        return True
+    except Exception as exc:
+        logger.warning("Không thể điền form ADFS tự động: %s", exc)
+        return False
+
+
+def _read_adfs_error_text(page: Any) -> str:
+    current_url = str(getattr(page, "url", "") or "")
+    if not current_url.startswith("https://asso.hust.edu.vn/"):
+        return ""
+    try:
+        err_loc = page.locator("#errorText").first
+        if err_loc.is_visible(timeout=400):
+            return str(err_loc.inner_text(timeout=1000) or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
 def verify_bknexus_token(user_name: str, token_bknexus: str, sso_token: str = "") -> tuple[bool, int, str]:
     """Verify the extracted TokenBKNexus live against bknexus/Event/GetEvents."""
     client = CTSVClient(
@@ -283,11 +329,36 @@ def refresh_tokens_with_browser(
 
             deadline = time.monotonic() + timeout_sec
             clicked_login = False
+            submitted_adfs = False
+            revisited_dat_ve = False
+            hust_email = str(cfg.get("hust_email") or "").strip()
+            hust_password = str(cfg.get("hust_password") or "")
             last_tokens: dict[str, str] = {}
 
             while time.monotonic() < deadline:
                 tokens = extract_tokens_from_browser(context, page)
                 last_tokens = tokens
+
+                # After ADFS redirects to ctsv.hust.edu.vn/#id_token=..., mint TokenBKNexus if needed
+                if (
+                    tokens.get("sso_bearer_token")
+                    and not tokens.get("token_bknexus")
+                    and page.url.startswith(CTSV_HOME_URL)
+                ):
+                    tmp_client = CTSVClient(
+                        user_name=tokens.get("user_name", ""),
+                        sso_bearer_token=tokens["sso_bearer_token"],
+                        timeout=15,
+                        max_retries=1,
+                    )
+                    if tmp_client.refresh_bknexus_token() and tmp_client.token_bknexus:
+                        tokens["token_bknexus"] = tmp_client.token_bknexus
+                    elif not revisited_dat_ve and "/dat-ve" not in page.url:
+                        revisited_dat_ve = True
+                        try:
+                            page.goto(CTSV_TICKET_URL, wait_until="domcontentloaded", timeout=20000)
+                        except Exception:
+                            pass
 
                 if tokens.get("token_bknexus") and tokens.get("user_name"):
                     ok, code, info = verify_bknexus_token(
@@ -304,8 +375,23 @@ def refresh_tokens_with_browser(
                         return tokens
                     logger.debug("Token chưa hợp lệ (RespCode=%d: %s), chờ thêm...", code, info)
 
-                if not interactive_login and not clicked_login and page.url.startswith(CTSV_HOME_URL):
-                    clicked_login = click_o365_login_if_present(page)
+                if not interactive_login:
+                    if page.url.startswith("https://asso.hust.edu.vn/"):
+                        if not submitted_adfs:
+                            submitted_adfs = submit_adfs_login_if_present(
+                                page,
+                                hust_email,
+                                hust_password,
+                            )
+                        else:
+                            adfs_err = _read_adfs_error_text(page)
+                            if adfs_err:
+                                raise RuntimeError(
+                                    f"Đăng nhập ADFS thất bại: {adfs_err} — "
+                                    "kiểm tra lại hust_email / hust_password trong refresh_config.json."
+                                )
+                    elif not clicked_login and page.url.startswith(CTSV_HOME_URL):
+                        clicked_login = click_o365_login_if_present(page)
 
                 time.sleep(2.0)
 

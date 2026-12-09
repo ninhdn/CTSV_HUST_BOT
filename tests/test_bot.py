@@ -17,6 +17,7 @@ from bot import CTSVBot, apply_env_overrides, run_polling_loop
 from ctsv_client import CTSVClient, RESP_CODE_AUTH_EXPIRED, RESP_CODE_BKNEXUS_UNAUTHORIZED
 from refresh_token import (
     encrypt_github_secret,
+    submit_adfs_login_if_present,
     update_github_secrets,
     update_local_config_tokens,
 )
@@ -690,6 +691,39 @@ class TestTokenRefresher(unittest.TestCase):
             self.assertEqual(saved["ctsv_auth"]["user_name"], "202416310")
             self.assertEqual(saved["ctsv_auth"]["token_bknexus"], "fresh_tok")
             self.assertEqual(saved["ctsv_auth"]["sso_bearer_token"], "sso_1")
+
+    def test_submit_adfs_login_if_present(self) -> None:
+        fake_user = MagicMock()
+        fake_user.is_visible.return_value = True
+        fake_pass = MagicMock()
+        fake_pass.is_visible.return_value = True
+        fake_btn = MagicMock()
+
+        def locator_side_effect(sel: str):
+            m = MagicMock()
+            if sel == "#userNameInput":
+                m.first = fake_user
+            elif sel == "#passwordInput":
+                m.first = fake_pass
+            else:
+                m.first = fake_btn
+            return m
+
+        fake_page = MagicMock()
+        fake_page.url = "https://asso.hust.edu.vn/adfs/oauth2/authorize?client_id=test"
+        fake_page.locator.side_effect = locator_side_effect
+
+        # Empty password -> does nothing
+        self.assertFalse(submit_adfs_login_if_present(fake_page, "sv@sis.hust.edu.vn", ""))
+        # Non-ADFS URL -> does nothing
+        fake_page.url = "https://ctsv.hust.edu.vn/dat-ve"
+        self.assertFalse(submit_adfs_login_if_present(fake_page, "sv@sis.hust.edu.vn", "pw"))
+        # ADFS URL + valid credentials -> fills and clicks once
+        fake_page.url = "https://asso.hust.edu.vn/adfs/oauth2/authorize?client_id=test"
+        self.assertTrue(submit_adfs_login_if_present(fake_page, "sv@sis.hust.edu.vn", "secret_pw"))
+        fake_user.fill.assert_called_once_with("sv@sis.hust.edu.vn", timeout=3000)
+        fake_pass.fill.assert_called_once_with("secret_pw", timeout=3000)
+        fake_btn.click.assert_called_once_with(timeout=3000)
 
 
 if __name__ == "__main__":
